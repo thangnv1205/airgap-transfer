@@ -42,18 +42,35 @@ export function mountReceiver(container: HTMLElement, onBack: () => void): () =>
   const sErrors = stat('Khung lỗi');
   const sRate = stat('Quét / giây');
 
+  // Right column while scanning: status, progress and counters.
   const scanView = h(
     'div',
     null,
-    viewfinder,
+    h('span', { class: 'label' }, 'Tiến độ'),
     h('div', { class: 'status-line', 'aria-live': 'polite' }, statusText, statusPct),
     h('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, meterFill),
     h('div', { class: 'stats' }, sBlocks.el, sFrames.el, sErrors.el, sRate.el),
+    h(
+      'ul',
+      { class: 'tips' },
+      h('li', null, 'Giữ máy cách màn hình gửi khoảng 20–40 cm, mã QR nằm gọn trong khung.'),
+      h('li', null, 'Bắt đầu quét lúc nào cũng được; lỡ khung nào cũng không sao.'),
+      h('li', null, 'Nếu khó bắt mã: tăng độ sáng màn hình gửi, tránh lóa, hoặc giảm kích thước khối.'),
+    ),
   );
 
   const doneView = h('div', { class: 'hidden' });
 
-  container.append(screenHeader('Nhận', () => onBack(), camSelect), notice, scanView, doneView);
+  container.append(
+    screenHeader('Nhận', () => onBack(), camSelect),
+    notice,
+    h(
+      'div',
+      { class: 'split' },
+      h('section', { class: 'split-main' }, h('span', { class: 'label' }, 'Camera'), viewfinder),
+      h('section', { class: 'split-side' }, scanView, doneView),
+    ),
+  );
 
   // ---------- helpers ----------
   function showError(msg: string | null): void {
@@ -85,6 +102,7 @@ export function mountReceiver(container: HTMLElement, onBack: () => void): () =>
     blobUrl = null;
     doneView.classList.add('hidden');
     scanView.classList.remove('hidden');
+    viewfinder.classList.remove('done');
     showError(null);
     render();
   }
@@ -251,7 +269,9 @@ export function mountReceiver(container: HTMLElement, onBack: () => void): () =>
     );
     scanView.classList.add('hidden');
     doneView.classList.remove('hidden');
-    window.scrollTo(0, 0);
+    vfPlaceholder.textContent = 'Đã nhận xong — camera đã tắt';
+    vfPlaceholder.classList.remove('hidden');
+    viewfinder.classList.add('done');
   }
 
   render();

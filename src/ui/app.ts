@@ -7,10 +7,11 @@ export function start(): void {
   const app = document.getElementById('app')!;
   let cleanup: (() => void) | null = null;
 
-  function show(build: () => (() => void) | void): void {
+  function show(build: () => (() => void) | void, wide = false): void {
     cleanup?.();
     cleanup = null;
     app.replaceChildren();
+    app.classList.toggle('wide', wide);
     window.scrollTo(0, 0);
     cleanup = build() ?? null;
   }
@@ -41,8 +42,8 @@ export function start(): void {
         h(
           'nav',
           { class: 'choices', 'aria-label': 'Chọn vai trò' },
-          choice('Gửi', 'Phát một tệp hoặc đoạn văn bản thành mã QR', () => show((): (() => void) => mountSender(app, home))),
-          choice('Nhận', 'Quét mã QR bằng camera của thiết bị này', () => show((): (() => void) => mountReceiver(app, home))),
+          choice('Gửi', 'Phát một tệp hoặc đoạn văn bản thành mã QR', () => show((): (() => void) => mountSender(app, home), true)),
+          choice('Nhận', 'Quét mã QR bằng camera của thiết bị này', () => show((): (() => void) => mountReceiver(app, home), true)),
         ),
         h(
           'ol',

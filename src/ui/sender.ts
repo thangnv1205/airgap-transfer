@@ -5,6 +5,15 @@ import { formatBytes, formatDuration, formatNumber, h, icon, ICONS, screenHeader
 const OVERHEAD = 1.15;
 const META_EVERY = 10;
 
+const MAXIMIZE_ICON =
+  '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
+const MINIMIZE_ICON =
+  '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg>';
+
+/**
+ * Two-column sender: source + options on the left, the live QR stream on the right.
+ * Broadcasting starts as soon as a source is ready.
+ */
 export function mountSender(container: HTMLElement, onBack: () => void): () => void {
   // ---------- state ----------
   let prepared: PreparedPayload | null = null;
@@ -12,11 +21,12 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
   let encoder: LTEncoder | null = null;
   let raf = 0;
   let playing = false;
+  let maximized = false;
   let lastFrameAt = 0;
   let lastQrSize = 0;
   let wakeLock: WakeLockSentinel | null = null;
 
-  // ---------- setup screen ----------
+  // ---------- left: source ----------
   const notice = h('div', { class: 'notice hidden', role: 'alert' });
 
   const fileInput = h('input', {
@@ -56,7 +66,7 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     h(
       'div',
       { class: 'actions' },
-      h('button', { class: 'btn secondary block', type: 'button', onclick: () => void loadText() }, 'Dùng văn bản này'),
+      h('button', { class: 'btn block', type: 'button', onclick: () => void loadText() }, 'Phát văn bản này'),
     ),
   );
 
@@ -82,19 +92,23 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     textPane,
   );
 
-  // summary of the chosen file
   const sumName = h('span', { class: 'file-name' });
   const sumSize = h('span', { class: 'num muted' });
   const sumDl = h('dl', { class: 'kv' });
   const summary = h(
     'section',
     { class: 'section hidden' },
-    h('span', { class: 'label' }, 'Sẵn sàng phát'),
+    h('span', { class: 'label' }, 'Đang phát'),
     h('div', { class: 'panel' }, h('div', { class: 'file-head' }, sumName, sumSize), sumDl),
+    h('div', { class: 'actions' }, h('button', { class: 'btn secondary block', type: 'button', onclick: () => resetSource() }, 'Chọn nguồn khác')),
   );
 
+  // Block size changes the encoding, so it restarts the stream; FPS and ECC apply live.
   const fps = segmented('fps', [6, 10, 15, 20].map((v) => ({ value: v, label: String(v) })), 10, () => renderSummary());
-  const block = segmented('bs', [200, 400, 800].map((v) => ({ value: v, label: String(v) })), 400, () => renderSummary());
+  const block = segmented('bs', [200, 400, 800].map((v) => ({ value: v, label: String(v) })), 400, () => {
+    renderSummary();
+    if (prepared) startBroadcast();
+  });
   const ecc = segmented<EccLevel>('ecc', [{ value: 'L', label: 'L' }, { value: 'M', label: 'M' }], 'L');
 
   const optionRow = (title: string, hint: string, control: HTMLElement) =>
@@ -108,50 +122,42 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
       'div',
       { class: 'options-body' },
       optionRow('Khung hình / giây', 'Cao hơn thì nhanh hơn, nếu camera theo kịp', fps.root),
-      optionRow('Kích thước khối (byte)', 'Lớn hơn thì ít khung hơn nhưng mã QR dày hơn', block.root),
+      optionRow('Kích thước khối (byte)', 'Lớn hơn thì ít khung hơn nhưng mã QR dày hơn. Đổi sẽ phát lại từ đầu', block.root),
       optionRow('Mức sửa lỗi QR', 'M chịu lóa và mờ tốt hơn, mã dày hơn', ecc.root),
     ),
   );
 
-  const startBtn = h(
-    'button',
-    { class: 'btn block', type: 'button', disabled: true, onclick: () => startBroadcast() },
-    'Bắt đầu phát',
-    icon(ICONS.arrowRight),
-  );
-  const clearBtn = h('button', { class: 'btn secondary block hidden', type: 'button', onclick: () => resetSource() }, 'Chọn nguồn khác');
-
-  const setup = h(
+  // ---------- right: QR ----------
+  const canvas = h('canvas', { class: 'hidden', 'aria-label': 'Mã QR đang phát' });
+  const empty = h(
     'div',
-    null,
+    { class: 'qr-empty' },
+    h('div', { class: 'qr-empty-mark', 'aria-hidden': 'true' }),
+    h('div', null, 'Mã QR sẽ hiện ở đây'),
+    h('div', { class: 'muted' }, 'Chọn tệp hoặc văn bản ở bên trái'),
+  );
+  const stage = h('div', { class: 'qr-stage' }, empty, canvas);
+  const qrStatus = h('div', { class: 'num qr-status' });
+  const pauseBtn = h('button', { class: 'btn secondary', type: 'button', disabled: true, onclick: () => setPlaying(!playing) });
+  const maxBtn = h('button', { class: 'btn secondary', type: 'button', disabled: true, onclick: () => setMaximized(!maximized) });
+  const qrPanel = h(
+    'section',
+    { class: 'qr-panel' },
+    h('span', { class: 'label qr-label' }, 'Mã QR'),
+    stage,
+    h('div', { class: 'qr-bar' }, qrStatus, h('div', { class: 'qr-controls' }, pauseBtn, maxBtn)),
+  );
+
+  container.append(
     screenHeader('Gửi', () => onBack()),
     notice,
-    sourceSection,
-    summary,
-    options,
-    h('div', { class: 'actions' }, startBtn, clearBtn),
-  );
-
-  // ---------- broadcast screen ----------
-  const canvas = h('canvas', { 'aria-label': 'Mã QR đang phát' });
-  const stage = h('div', { class: 'broadcast-stage' }, canvas);
-  const bName = h('div', { class: 'file-name' });
-  const bStats = h('div', { class: 'num' });
-  const pauseBtn = h('button', { class: 'btn secondary', type: 'button', onclick: () => setPlaying(!playing) });
-  const stopBtn = h('button', { class: 'btn', type: 'button', onclick: () => stopBroadcast() }, icon(ICONS.stop), 'Dừng');
-  const broadcast = h(
-    'div',
-    { class: 'broadcast hidden' },
-    stage,
     h(
       'div',
-      { class: 'broadcast-bar' },
-      h('div', { class: 'broadcast-meta' }, bName, bStats),
-      h('div', { class: 'broadcast-controls' }, pauseBtn, stopBtn),
+      { class: 'split' },
+      h('div', { class: 'split-main' }, sourceSection, summary, options),
+      h('div', { class: 'split-side' }, qrPanel),
     ),
   );
-
-  container.append(setup, broadcast);
 
   // ---------- logic ----------
   function showError(msg: string | null): void {
@@ -163,14 +169,14 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     if (preparing) return;
     preparing = true;
     showError(null);
-    startBtn.disabled = true;
     try {
       prepared = await prepareFile(data, name, mime);
       sourceSection.classList.add('hidden');
       summary.classList.remove('hidden');
-      clearBtn.classList.remove('hidden');
-      startBtn.disabled = false;
       renderSummary();
+      startBroadcast();
+      // On narrow screens the QR sits below the form: bring it into view.
+      if (!window.matchMedia('(min-width: 900px)').matches) qrPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) {
       prepared = null;
       showError(`Không đọc được tệp: ${e instanceof Error ? e.message : String(e)}`);
@@ -193,12 +199,11 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
   }
 
   function resetSource(): void {
+    stopBroadcast();
     prepared = null;
     fileInput.value = '';
     summary.classList.add('hidden');
-    clearBtn.classList.add('hidden');
     sourceSection.classList.remove('hidden');
-    startBtn.disabled = true;
     showError(null);
   }
 
@@ -224,34 +229,54 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     try {
       encoder = new LTEncoder(prepared.payload, prepared.meta, { blockSize: block.get(), metaEvery: META_EVERY });
     } catch (e) {
+      encoder = null;
       showError(`Không tạo được luồng phát: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
-    bName.textContent = `${prepared.meta.fileName} · ${formatBytes(prepared.meta.fileSize)}`;
-    setup.classList.add('hidden');
-    broadcast.classList.remove('hidden');
+    empty.classList.add('hidden');
+    canvas.classList.remove('hidden');
+    pauseBtn.disabled = false;
+    maxBtn.disabled = false;
     void requestWakeLock();
     setPlaying(true);
-    drawFrame(); // first code immediately, layout is now visible
+    drawFrame(); // first code immediately
+    cancelAnimationFrame(raf);
     raf = requestAnimationFrame(tick);
   }
 
   function stopBroadcast(): void {
     cancelAnimationFrame(raf);
     raf = 0;
-    playing = false;
     encoder = null;
+    playing = false;
+    lastQrSize = 0;
+    setMaximized(false);
     releaseWakeLock();
-    broadcast.classList.add('hidden');
-    setup.classList.remove('hidden');
+    canvas.classList.add('hidden');
+    empty.classList.remove('hidden');
+    pauseBtn.disabled = true;
+    maxBtn.disabled = true;
+    qrPanel.classList.remove('live', 'paused');
+    pauseBtn.replaceChildren(icon(ICONS.pause), 'Tạm dừng');
+    qrStatus.replaceChildren('Chưa phát');
   }
 
   function setPlaying(on: boolean): void {
     playing = on;
-    broadcast.classList.toggle('paused', !on);
+    qrPanel.classList.toggle('live', on);
+    qrPanel.classList.toggle('paused', !on);
     pauseBtn.replaceChildren(icon(on ? ICONS.pause : ICONS.play), on ? 'Tạm dừng' : 'Tiếp tục');
     if (on) lastFrameAt = performance.now();
-    renderBroadcastStats();
+    renderStatus();
+  }
+
+  function setMaximized(on: boolean): void {
+    maximized = on;
+    qrPanel.classList.toggle('maximized', on);
+    document.body.classList.toggle('no-scroll', on);
+    maxBtn.replaceChildren(icon(on ? MINIMIZE_ICON : MAXIMIZE_ICON), on ? 'Thu nhỏ' : 'Phóng to');
+    canvas.width = 0; // force a resize on the next frame
+    if (encoder) drawFrame();
   }
 
   function tick(now: number): void {
@@ -269,7 +294,7 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     const qr = bytesToQr(encoder.nextFrame(), ecc.get());
     const quiet = 4;
     const modules = qr.size + quiet * 2;
-    const avail = Math.max(64, Math.min(stage.clientWidth, stage.clientHeight) - 24);
+    const avail = Math.max(64, Math.min(stage.clientWidth, stage.clientHeight));
     const dpr = window.devicePixelRatio || 1;
     // A whole number of device pixels per module keeps edges crisp for the camera.
     const scale = Math.max(1, Math.floor((avail * dpr) / modules));
@@ -289,11 +314,11 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
         if (qr.modules[r * qr.size + c]) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
       }
     }
-    renderBroadcastStats(qr.size);
+    lastQrSize = qr.size;
+    renderStatus();
   }
 
-  function renderBroadcastStats(qrSize = lastQrSize): void {
-    lastQrSize = qrSize;
+  function renderStatus(): void {
     if (!encoder) return;
     const sent = encoder.framesSent;
     const rounds = encoder.K === 0 ? 0 : sent / (encoder.K * OVERHEAD);
@@ -302,8 +327,8 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
       `khung ${formatNumber(sent)}`,
       `${rounds.toFixed(1).replace('.', ',')} lượt`,
     ];
-    if (qrSize) parts.push(`QR ${qrSize}×${qrSize}`);
-    bStats.replaceChildren(h('span', { class: 'live-dot' }), parts.join(' · '));
+    if (lastQrSize) parts.push(`QR ${lastQrSize}×${lastQrSize}`);
+    qrStatus.replaceChildren(h('span', { class: 'live-dot' }), parts.join(' · '));
   }
 
   async function requestWakeLock(): Promise<void> {
@@ -320,11 +345,12 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
   }
 
   function onKey(e: KeyboardEvent): void {
-    if (!encoder) return;
+    if (!encoder || (e.target instanceof HTMLElement && e.target.matches('textarea, input'))) return;
     if (e.key === ' ') {
       e.preventDefault();
       setPlaying(!playing);
-    } else if (e.key === 'Escape') stopBroadcast();
+    } else if (e.key === 'Escape' && maximized) setMaximized(false);
+    else if (e.key === 'f' || e.key === 'F') setMaximized(!maximized);
   }
 
   function onVisibility(): void {
@@ -333,6 +359,7 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
 
   document.addEventListener('keydown', onKey);
   document.addEventListener('visibilitychange', onVisibility);
+  stopBroadcast(); // initial idle state of the QR panel
 
   return () => {
     stopBroadcast();
