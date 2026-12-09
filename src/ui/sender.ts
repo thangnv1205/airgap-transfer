@@ -193,8 +193,9 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
   const statSent = stat('Đã phát');
   const statEst = stat('Ước tính tối thiểu');
 
-  card.append(back, fileInput, drop, btnChoose, textLabel, textArea, btnSendText, fileInfo, cfg, hint, stats, err, overlay);
-  container.append(card);
+  card.append(back, fileInput, drop, btnChoose, textLabel, textArea, btnSendText, fileInfo, cfg, hint, stats, err);
+  // The overlay is a sibling of the card: the card is hidden while broadcasting.
+  container.append(card, overlay);
 
   let encoder: LTEncoder | null = null;
   let raf: number | null = null;
@@ -233,6 +234,9 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
       });
       const meta = prep.meta;
       setFileInfo(meta.fileName, meta.fileSize, meta.compressed);
+      prepFileName = meta.fileName;
+      prepFileSizeKB = (meta.fileSize / 1024).toFixed(1);
+      prepCompressed = meta.compressed;
       statK.textContent = String(encoder.K);
       statSent.textContent = '0';
       const est = (encoder.K * 1.15 / parseFloat(fpsInput.value)).toFixed(1);
@@ -268,8 +272,8 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     const qrSize = qr.size;
     const quiet = 4;
     const total = qrSize + quiet * 2;
-    const viewport = Math.min(innerWidth, innerHeight);
-    const canvasPx = Math.floor(viewport * 0.92);
+    // Fit inside the overlay, leaving room for the info line and buttons below the QR.
+    const canvasPx = Math.floor(Math.min(innerWidth - 24, innerHeight - 150));
     const module = Math.floor(canvasPx / total);
     const px = module * total;
     if (px < 1) return;
@@ -371,6 +375,8 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     fileLine.textContent = '';
     statLine.textContent = '';
     fileInfo.textContent = 'Chưa chọn file';
+    fileInput.value = '';
+    releaseWakeLock();
   };
   back.onclick = () => { cleanup(); onBack(); };
 
