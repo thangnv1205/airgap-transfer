@@ -172,11 +172,19 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
   stats.style.gridTemplateColumns = '1fr 1fr';
   stats.style.gap = '8px';
   stats.style.marginTop = '10px';
-  const stat = (label: string) => {
-    const d = document.createElement('div');
-    d.className = 'kv';
-    d.innerHTML = `<div class="tiny">${label}</div><div id="stat-${label}" class="flash">–</div>`;
-    return d;
+  /** A labelled stat box; returns the element that holds the value (no id lookups). */
+  const stat = (label: string): HTMLElement => {
+    const box = document.createElement('div');
+    box.className = 'kv';
+    const name = document.createElement('div');
+    name.className = 'tiny';
+    name.textContent = label;
+    const value = document.createElement('div');
+    value.className = 'flash';
+    value.textContent = '–';
+    box.append(name, value);
+    stats.append(box);
+    return value;
   };
   const statFile = stat('File');
   const statKind = stat('Loại');
@@ -184,7 +192,6 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
   const statSize = stat('Phiên bản QR');
   const statSent = stat('Đã phát');
   const statEst = stat('Ước tính tối thiểu');
-  stats.append(statFile, statKind, statK, statSize, statSent, statEst);
 
   card.append(back, fileInput, drop, btnChoose, textLabel, textArea, btnSendText, fileInfo, cfg, hint, stats, err, overlay);
   container.append(card);
@@ -201,8 +208,8 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
 
   function setFileInfo(name: string, size: number, compressed: boolean) {
     fileInfo.textContent = `${name} — ${(size / 1024).toFixed(1)} KB${compressed ? ' (đã nén)' : ''}`;
-    (statFile.querySelector('#stat-File') as HTMLElement).textContent = name;
-    (statKind.querySelector('#stat-Loại') as HTMLElement).textContent = compressed ? 'Đã nén' : 'Không nén';
+    statFile.textContent = name;
+    statKind.textContent = compressed ? 'Đã nén' : 'Không nén';
   }
 
   function showOverlay(show: boolean): void {
@@ -226,10 +233,10 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
       });
       const meta = prep.meta;
       setFileInfo(meta.fileName, meta.fileSize, meta.compressed);
-      (statK.querySelector('#stat-K') as HTMLElement).textContent = String(encoder.K);
-      (statSent.querySelector('#stat-Đã phát') as HTMLElement).textContent = '0';
+      statK.textContent = String(encoder.K);
+      statSent.textContent = '0';
       const est = (encoder.K * 1.15 / parseFloat(fpsInput.value)).toFixed(1);
-      (statEst.querySelector('#stat-Ước tính tối thiểu') as HTMLElement).textContent = est + ' giây';
+      statEst.textContent = est + ' giây';
       playing = true;
       btnPause.disabled = false;
       btnResume.disabled = true;
@@ -287,10 +294,10 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
       }
     }
     const sent = encoder!.framesSent;
-    (statSent.querySelector('#stat-Đã phát') as HTMLElement).textContent = String(sent);
-    (statSize.querySelector('#stat-Phiên bản QR') as HTMLElement).textContent = String(qrSize);
+    statSent.textContent = String(sent);
+    statSize.textContent = String(qrSize);
     const est = (encoder!.K * 1.15 / parseFloat(fpsInput.value)).toFixed(1);
-    (statEst.querySelector('#stat-Ước tính tối thiểu') as HTMLElement).textContent = est + ' giây';
+    statEst.textContent = est + ' giây';
     fileLine.textContent = `${prepFileName} — ${prepFileSizeKB} KB${prepCompressed ? ' (nén)' : ''}`;
     statLine.textContent = `K=${encoder!.K}  QR=${qrSize}×${qrSize}  Đã phát=${sent}  Ước tính=${est}s`;
   }
@@ -358,9 +365,9 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     playing = false;
     encoder = null;
     showOverlay(false);
-    (statSent.querySelector('#stat-Đã phát') as HTMLElement).textContent = '–';
-    (statSize.querySelector('#stat-Phiên bản QR') as HTMLElement).textContent = '–';
-    (statEst.querySelector('#stat-Ước tính tối thiểu') as HTMLElement).textContent = '–';
+    statSent.textContent = '–';
+    statSize.textContent = '–';
+    statEst.textContent = '–';
     fileLine.textContent = '';
     statLine.textContent = '';
     fileInfo.textContent = 'Chưa chọn file';
