@@ -1,12 +1,16 @@
 {
-  "name": "AirGap Transfer",
+  "name": "AirGap — truyền file bằng mã QR",
   "short_name": "AirGap",
   "start_url": "./",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#ffffff",
-  "theme_color": "#0f172a",
+  "background_color": "#f3f2ee",
+  "theme_color": "#17160f",
   "icons": [
-    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
-  ]
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "description": "Truyền file giữa hai thiết bị chỉ bằng màn hình và camera, không cần mạng."
 }

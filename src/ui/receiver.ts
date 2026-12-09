@@ -1,328 +1,267 @@
-import { LTDecoder, restoreFile } from '../core/index.js';
+import { LTDecoder, restoreFile, toHex, type RestoredFile } from '../core/index.js';
+import { formatBytes, formatDuration, formatNumber, h, icon, ICONS, screenHeader } from './dom.js';
 import QrWorker from './qr-worker.ts?worker&inline';
 
-import './style.css';
+/** Longest edge of the frame handed to the QR worker. */
+const SCAN_EDGE = 800;
 
 export function mountReceiver(container: HTMLElement, onBack: () => void): () => void {
-  container.innerHTML = '';
-
-  const card = document.createElement('div');
-  card.className = 'card';
-
-  const title = document.createElement('h1');
-  title.textContent = 'Nhận file';
-
-  const back = document.createElement('button');
-  back.textContent = '← Quay lại';
-  back.className = 'secondary';
-  back.style.marginBottom = '12px';
-
-  const err = document.createElement('div');
-  err.className = 'err hide';
-  err.style.marginBottom = '10px';
-
-  function showError(msg: string): void {
-    err.textContent = msg;
-    err.classList.remove('hide');
-  }
-
-  const video = document.createElement('video');
-  video.playsInline = true;
-  video.muted = true;
-  video.autoplay = true;
-  video.style.width = '100%';
-  video.style.borderRadius = '10px';
-  video.style.background = '#000';
-  video.style.display = 'none';
-
-  const camSelect = document.createElement('select');
-  camSelect.className = 'secondary';
-  camSelect.style.marginBottom = '8px';
-  camSelect.classList.add('hide');
-
-  const info = document.createElement('div');
-  info.className = 'kv hide';
-  info.innerHTML = '<div class="tiny">File</div><div id="info-name" class="flash">–</div>';
-
-  const sizeInfo = document.createElement('div');
-  sizeInfo.className = 'kv hide';
-  sizeInfo.innerHTML = '<div class="tiny">Kích thước</div><div id="info-size" class="flash">–</div>';
-
-  const progressWrap = document.createElement('div');
-  progressWrap.className = 'kv hide';
-  progressWrap.innerHTML = '<div class="tiny">Tiến độ (block / K)</div>';
-  const progressBar = document.createElement('div');
-  progressBar.style.width = '100%';
-  progressBar.style.height = '10px';
-  progressBar.style.background = '#e2e8f0';
-  progressBar.style.borderRadius = '6px';
-  progressBar.style.overflow = 'hidden';
-  const progressFill = document.createElement('div');
-  progressFill.style.width = '0%';
-  progressFill.style.height = '100%';
-  progressFill.style.background = '#0f172a';
-  progressWrap.appendChild(progressBar);
-  progressBar.appendChild(progressFill);
-  const progressVal = document.createElement('div');
-  progressVal.className = 'tiny';
-  progressVal.style.textAlign = 'right';
-  progressVal.textContent = '0 / 0';
-  progressWrap.appendChild(progressVal);
-
-  const statWrap = document.createElement('div');
-  statWrap.style.display = 'grid';
-  statWrap.style.gridTemplateColumns = '1fr 1fr';
-  statWrap.style.gap = '8px';
-  statWrap.style.marginTop = '8px';
-  const stat = (label: string, id: string) => {
-    const d = document.createElement('div');
-    d.className = 'kv';
-    d.innerHTML = `<div class="tiny">${label}</div><div id="${id}" class="flash">–</div>`;
-    return d;
-  };
-  const statValid = stat('Frame hợp lệ', 'stat-valid');
-  const statErr = stat('Frame lỗi', 'stat-err');
-  const statSpeed = stat('Tốc độ quét', 'stat-speed');
-  statWrap.append(statValid, statErr, statSpeed);
-
-  const result = document.createElement('div');
-  result.className = 'hide';
-  result.style.display = 'flex';
-  result.style.flexDirection = 'column';
-  result.style.alignItems = 'center';
-  result.style.gap = '8px';
-  result.style.marginTop = '10px';
-  const resultIcon = document.createElement('div');
-  resultIcon.style.fontSize = '2rem';
-  const btnDownload = document.createElement('button');
-  btnDownload.textContent = 'Tải về';
-  btnDownload.className = 'ok';
-  btnDownload.classList.add('hide');
-  const btnAnother = document.createElement('button');
-  btnAnother.textContent = 'Nhận file khác';
-  btnAnother.className = 'secondary';
-  btnAnother.classList.add('hide');
-
-  card.append(back, err, camSelect, video, info, sizeInfo, progressWrap, statWrap, result, resultIcon, btnDownload, btnAnother);
-  container.append(card);
-
-  const g = (id: string) => document.getElementById(id)!;
-
+  // ---------- state ----------
   let stream: MediaStream | null = null;
-  let raf: number | null = null;
+  let raf = 0;
   let worker: Worker | null = null;
   let dec = new LTDecoder();
   let busy = false;
-  let processed = 0;
-  let lastSec = performance.now();
   let finishing = false;
-  let restoredBlobUrl: string | null = null;
-  let offCanvas: HTMLCanvasElement | null = null;
-  let offCtx: CanvasRenderingContext2D | null = null;
+  let scansThisSecond = 0;
+  let scanRate = 0;
+  let lastRateAt = performance.now();
+  let startedAt = 0;
+  let blobUrl: string | null = null;
+  const scanCanvas = document.createElement('canvas');
+  const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true })!;
 
-  function cleanup(): void {
-    stopCamera();
-    if (raf) cancelAnimationFrame(raf);
-    raf = null;
-    if (worker) { worker.terminate(); worker = null; }
-    dec = new LTDecoder();
-    busy = false;
-    finishing = false;
-    if (restoredBlobUrl) { URL.revokeObjectURL(restoredBlobUrl); restoredBlobUrl = null; }
-    offCanvas = null;
-    offCtx = null;
+  // ---------- view ----------
+  const camSelect = h('select', { class: 'hidden', 'aria-label': 'Chọn camera', onchange: () => void startCamera(camSelect.value) });
+  const notice = h('div', { class: 'notice hidden', role: 'alert' });
+
+  const video = h('video', { playsInline: true, muted: true, autoplay: true });
+  const vfPlaceholder = h('div', { class: 'vf-placeholder' }, 'Đang mở camera…');
+  const viewfinder = h('div', { class: 'viewfinder' }, video, h('div', { class: 'reticle' }), vfPlaceholder);
+
+  const statusText = h('span', { class: 'file-name' }, 'Hướng camera vào mã QR trên máy gửi');
+  const statusPct = h('span', { class: 'num muted' });
+  const meterFill = h('div');
+
+  const stat = (label: string) => {
+    const value = h('span', { class: 'num' }, '–');
+    return { el: h('div', { class: 'stat' }, h('span', { class: 'label' }, label), value), value };
+  };
+  const sBlocks = stat('Khối');
+  const sFrames = stat('Khung hợp lệ');
+  const sErrors = stat('Khung lỗi');
+  const sRate = stat('Quét / giây');
+
+  const scanView = h(
+    'div',
+    null,
+    viewfinder,
+    h('div', { class: 'status-line', 'aria-live': 'polite' }, statusText, statusPct),
+    h('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, meterFill),
+    h('div', { class: 'stats' }, sBlocks.el, sFrames.el, sErrors.el, sRate.el),
+  );
+
+  const doneView = h('div', { class: 'hidden' });
+
+  container.append(screenHeader('Nhận', () => onBack(), camSelect), notice, scanView, doneView);
+
+  // ---------- helpers ----------
+  function showError(msg: string | null): void {
+    notice.textContent = msg ?? '';
+    notice.classList.toggle('hidden', !msg);
   }
 
-  function stopCamera(): void {
-    if (raf) cancelAnimationFrame(raf);
-    raf = null;
-    if (stream) {
-      stream.getTracks().forEach((t) => t.stop());
-      stream = null;
-    }
-    video.srcObject = null;
-    video.style.display = 'none';
-  }
-
-  function resetDisplay(): void {
-    g('info-name').textContent = '–';
-    g('info-size').textContent = '–';
-    info.classList.add('hide');
-    sizeInfo.classList.add('hide');
-    progressWrap.classList.add('hide');
-    progressFill.style.width = '0%';
-    g('stat-valid').textContent = '–';
-    g('stat-err').textContent = '–';
-    g('stat-speed').textContent = '–';
-    processed = 0;
-    lastSec = performance.now();
-    result.classList.add('hide');
-    btnDownload.classList.add('hide');
-    btnAnother.classList.add('hide');
-    if (restoredBlobUrl) { URL.revokeObjectURL(restoredBlobUrl); restoredBlobUrl = null; }
-  }
-
-  function updateStats(): void {
+  function render(): void {
     const p = dec.getProgress();
-    g('stat-valid').textContent = String(p.dataFrames);
-    g('stat-err').textContent = String(p.invalidFrames);
-    if (p.K > 0) {
-      progressWrap.classList.remove('hide');
-      const pct = p.K > 0 ? Math.round((p.decodedBlocks / p.K) * 100) : 0;
-      progressFill.style.width = pct + '%';
-      progressVal.textContent = `${p.decodedBlocks} / ${p.K}`;
-    }
-    if (p.meta) {
-      info.classList.remove('hide');
-      sizeInfo.classList.remove('hide');
-      g('info-name').textContent = p.meta.fileName;
-      g('info-size').textContent = (p.meta.fileSize / 1024).toFixed(1) + ' KB';
-    }
+    const pct = p.K ? Math.floor((p.decodedBlocks / p.K) * 100) : p.meta ? 100 : 0;
+    viewfinder.classList.toggle('locked', p.transferId !== null);
+    if (p.meta) statusText.textContent = `${p.meta.fileName} · ${formatBytes(p.meta.fileSize)}`;
+    else if (p.transferId !== null) statusText.textContent = 'Đã bắt được tín hiệu, đang chờ thông tin tệp…';
+    statusPct.textContent = p.transferId !== null ? `${pct}%` : '';
+    meterFill.style.width = `${pct}%`;
+    meterFill.parentElement!.setAttribute('aria-valuenow', String(pct));
+    sBlocks.value.textContent = p.K ? `${formatNumber(p.decodedBlocks)}/${formatNumber(p.K)}` : '–';
+    sFrames.value.textContent = formatNumber(p.dataFrames);
+    sErrors.value.textContent = formatNumber(p.invalidFrames);
+    sRate.value.textContent = formatNumber(scanRate);
   }
 
-  function tickSpeed(now: number): void {
-    if (now - lastSec >= 1000) {
-      g('stat-speed').textContent = processed + ' frame/s';
-      processed = 0;
-      lastSec = now;
-    }
+  function resetScan(): void {
+    dec = new LTDecoder();
+    finishing = false;
+    startedAt = 0;
+    statusText.textContent = 'Hướng camera vào mã QR trên máy gửi';
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = null;
+    doneView.classList.add('hidden');
+    scanView.classList.remove('hidden');
+    showError(null);
+    render();
   }
 
-  function renderFrame(width: number, height: number): void {
-    if (!width || !height) return;
-    const scale = Math.min(800 / width, 800 / height, 1);
-    const dw = Math.floor(width * scale);
-    const dh = Math.floor(height * scale);
-    if (!offCanvas || offCanvas.width !== dw || offCanvas.height !== dh) {
-      offCanvas = document.createElement('canvas');
-      offCanvas.width = dw;
-      offCanvas.height = dh;
-      offCtx = offCanvas.getContext('2d', { willReadFrequently: true })!;
-    } else {
-      offCanvas.width = dw;
-      offCanvas.height = dh;
-    }
-    const ctx = offCtx!;
-    ctx.drawImage(video, 0, 0, dw, dh);
-    const img = ctx.getImageData(0, 0, dw, dh);
-    if (worker && !busy) {
-      busy = true;
-      worker.postMessage({ data: img.data, width: dw, height: dh }, [img.data.buffer]);
-    }
-  }
-
-  function loop(now: number): void {
-    tickSpeed(now);
-    if (video.readyState >= 2) renderFrame(video.videoWidth, video.videoHeight);
-    raf = requestAnimationFrame(loop);
+  // ---------- camera ----------
+  function stopCamera(): void {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
   }
 
   async function startCamera(deviceId?: string): Promise<void> {
     stopCamera();
-    err.classList.add('hide');
-    if (!window.isSecureContext) {
-      showError('Không phải bối cảnh bảo mật (secure context). Mở trang trên localhost hoặc HTTPS để dùng camera.');
+    showError(null);
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      vfPlaceholder.textContent = 'Camera không khả dụng';
+      showError('Trình duyệt chỉ cho dùng camera trên trang HTTPS hoặc localhost. Hãy mở ứng dụng qua địa chỉ https://.');
       return;
     }
+    vfPlaceholder.textContent = 'Đang mở camera…';
+    vfPlaceholder.classList.remove('hidden');
     try {
-      const constraint: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 720 } };
-      if (deviceId) constraint.deviceId = { exact: deviceId };
-      else constraint.facingMode = 'environment';
-      stream = await navigator.mediaDevices.getUserMedia({ video: constraint });
+      const video_: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 720 } };
+      if (deviceId) video_.deviceId = { exact: deviceId };
+      else video_.facingMode = { ideal: 'environment' };
+      stream = await navigator.mediaDevices.getUserMedia({ video: video_, audio: false });
       video.srcObject = stream;
-      video.style.display = 'block';
       await video.play();
-      await listCameras();
+      vfPlaceholder.classList.add('hidden');
+      void listCameras();
       if (!worker) {
         worker = new QrWorker();
-        worker.onmessage = (e: MessageEvent) => {
-          const { bytes } = e.data as { bytes: Uint8Array | null };
-          busy = false;
-          processed++;
-          if (dec && bytes && !finishing) {
-            const res = dec.feed(bytes);
-            if (res === 'new-transfer') {
-              dec = new LTDecoder();
-              resetDisplay();
-            }
-            updateStats();
-            if (dec.complete && !finishing) {
-              finishing = true;
-              void finish();
-            }
-          }
-        };
+        worker.onmessage = onScan;
       }
-      if (!raf) raf = requestAnimationFrame(loop);
-    } catch (e: any) {
-      const name = e?.name ?? '';
-      const msg = e?.message ?? String(e);
-      if (name === 'NotAllowedError') showError('Bạn đã từ chối quyền truy cập camera.');
-      else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') showError('Không tìm thấy camera trên thiết bị này.');
-      else if (name === 'NotReadableError') showError('Camera đang được dùng bởi ứng dụng khác.');
-      else showError('Không mở được camera: ' + msg);
+      raf = requestAnimationFrame(loop);
+    } catch (e) {
+      const name = e instanceof DOMException ? e.name : '';
+      vfPlaceholder.textContent = 'Camera không khả dụng';
+      showError(
+        name === 'NotAllowedError'
+          ? 'Quyền camera đã bị từ chối. Cho phép camera trong cài đặt trang rồi tải lại.'
+          : name === 'NotFoundError' || name === 'OverconstrainedError'
+            ? 'Không tìm thấy camera phù hợp trên thiết bị này.'
+            : name === 'NotReadableError'
+              ? 'Camera đang được ứng dụng khác sử dụng.'
+              : `Không mở được camera: ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
   }
 
   async function listCameras(): Promise<void> {
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const videos = devices.filter((d) => d.kind === 'videoinput');
-      camSelect.innerHTML = '';
-      if (videos.length <= 1) {
-        camSelect.classList.add('hide');
-        return;
-      }
-      let currentId = '';
-      const track = stream?.getVideoTracks()[0];
-      if (track) currentId = track.getSettings().deviceId ?? '';
-      for (const d of videos) {
-        const o = document.createElement('option');
-        o.value = d.deviceId;
-        o.textContent = d.label || `Camera ${d.deviceId.slice(0, 6)}`;
-        if (d.deviceId === currentId) o.selected = true;
-        camSelect.append(o);
-      }
-      camSelect.classList.remove('hide');
-      camSelect.onchange = () => { void startCamera(camSelect.value); };
-    } catch { /* enumeration optional */ }
-  }
-
-  async function finish(): Promise<void> {
-    try {
-      stopCamera();
-      if (raf) cancelAnimationFrame(raf);
-      raf = null;
-      if (!dec.complete) return;
-      const { payload, meta } = dec.getPayload();
-      const restored = await restoreFile(payload, meta);
-      result.classList.remove('hide');
-      resultIcon.textContent = restored.verified ? '✅ SHA-256 khớp' : '❌ SHA-256 KHÔNG khớp';
-      btnDownload.classList.remove('hide');
-      btnAnother.classList.remove('hide');
-      const blob = new Blob([restored.data as BlobPart], { type: meta.mimeType });
-      restoredBlobUrl = URL.createObjectURL(blob);
-      btnDownload.onclick = () => {
-        const a = document.createElement('a');
-        a.href = restoredBlobUrl!;
-        a.download = meta.fileName || 'file';
-        a.click();
-      };
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      camSelect.classList.toggle('hidden', cams.length < 2);
+      if (cams.length < 2) return;
+      const current = stream?.getVideoTracks()[0]?.getSettings().deviceId;
+      camSelect.replaceChildren(
+        ...cams.map((d, i) => h('option', { value: d.deviceId, selected: d.deviceId === current }, d.label || `Camera ${i + 1}`)),
+      );
     } catch {
-      showError('Giải nén thất bại');
+      camSelect.classList.add('hidden');
     }
   }
 
-  btnAnother.onclick = () => {
-    dec = new LTDecoder();
-    finishing = false;
-    resetDisplay();
-    void startCamera();
-  };
+  function loop(now: number): void {
+    if (now - lastRateAt >= 1000) {
+      scanRate = Math.round((scansThisSecond * 1000) / (now - lastRateAt));
+      scansThisSecond = 0;
+      lastRateAt = now;
+      render();
+    }
+    const w = video.videoWidth;
+    const hgt = video.videoHeight;
+    if (!busy && worker && w && hgt && video.readyState >= 2) {
+      const scale = Math.min(1, SCAN_EDGE / Math.max(w, hgt));
+      const dw = Math.round(w * scale);
+      const dh = Math.round(hgt * scale);
+      if (scanCanvas.width !== dw || scanCanvas.height !== dh) {
+        scanCanvas.width = dw;
+        scanCanvas.height = dh;
+      }
+      scanCtx.drawImage(video, 0, 0, dw, dh);
+      const img = scanCtx.getImageData(0, 0, dw, dh);
+      busy = true;
+      worker.postMessage({ data: img.data, width: dw, height: dh }, [img.data.buffer]);
+    }
+    raf = requestAnimationFrame(loop);
+  }
 
-  back.onclick = () => { cleanup(); onBack(); };
+  function onScan(e: MessageEvent): void {
+    busy = false;
+    scansThisSecond++;
+    const { bytes } = e.data as { bytes: Uint8Array | null };
+    if (!bytes || finishing) return;
+    const result = dec.feed(bytes);
+    if (result === 'invalid') {
+      render();
+      return;
+    }
+    if (result === 'new-transfer' || !startedAt) startedAt = performance.now();
+    render();
+    if (dec.complete) {
+      finishing = true;
+      void finish();
+    }
+  }
 
+  // ---------- completion ----------
+  async function finish(): Promise<void> {
+    stopCamera();
+    const elapsed = startedAt ? (performance.now() - startedAt) / 1000 : 0;
+    const { payload, meta } = dec.getPayload();
+    let restored: RestoredFile;
+    try {
+      restored = await restoreFile(payload, meta);
+    } catch {
+      showError('Đã nhận đủ dữ liệu nhưng giải nén thất bại. Hãy thử nhận lại.');
+      return;
+    }
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = URL.createObjectURL(new Blob([restored.data as BlobPart], { type: meta.mimeType }));
+    renderDone(restored, elapsed);
+  }
+
+  function renderDone({ data, meta, verified }: RestoredFile, elapsed: number): void {
+    const p = dec.getProgress();
+    const rate = elapsed > 0 ? data.length / elapsed : 0;
+    const rows: [string, string][] = [
+      ['Kích thước', formatBytes(meta.fileSize)],
+      ['Loại', meta.mimeType],
+      ['Thời gian', elapsed ? formatDuration(elapsed) : '–'],
+      ['Tốc độ', rate ? `${formatBytes(rate)}/s` : '–'],
+      ['Khung đã dùng', `${formatNumber(p.dataFrames)} cho ${formatNumber(p.K)} khối`],
+      ['SHA-256', `${toHex(meta.sha256).slice(0, 16)}…`],
+    ];
+    const download = h(
+      'a',
+      { class: 'btn block', href: blobUrl!, download: meta.fileName || 'tep-nhan-duoc' },
+      icon(ICONS.download),
+      'Tải xuống',
+    );
+    doneView.replaceChildren(
+      h('span', { class: 'label received-label' }, 'Đã nhận'),
+      h(
+        'div',
+        { class: 'panel' },
+        h('div', { class: 'file-head' }, h('span', { class: 'file-name' }, meta.fileName || 'Tệp không tên')),
+        h('dl', { class: 'kv' }, ...rows.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+        h(
+          'div',
+          { class: `verdict ${verified ? 'ok' : 'bad'}` },
+          icon(verified ? ICONS.check : ICONS.cross),
+          verified ? 'Toàn vẹn — trùng khớp từng byte với tệp gốc' : 'Không khớp SHA-256 — tệp có thể bị hỏng, hãy nhận lại',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'actions' },
+        download,
+        h('button', { class: 'btn secondary block', type: 'button', onclick: () => { resetScan(); void startCamera(camSelect.value || undefined); } }, 'Nhận tệp khác'),
+      ),
+    );
+    scanView.classList.add('hidden');
+    doneView.classList.remove('hidden');
+    window.scrollTo(0, 0);
+  }
+
+  render();
   void startCamera();
 
-  return cleanup;
+  return () => {
+    stopCamera();
+    worker?.terminate();
+    worker = null;
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = null;
+  };
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'airgap-v2';
+const CACHE_NAME = 'airgap-v3';
 const PRECACHE = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {
