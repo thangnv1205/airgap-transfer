@@ -45,7 +45,7 @@ export function mountReceiver(container: HTMLElement, onBack: () => void): () =>
   // Right column while scanning: status, progress and counters.
   const scanView = h(
     'div',
-    null,
+    { class: 'scan-side' },
     h('span', { class: 'label' }, 'Tiến độ'),
     h('div', { class: 'status-line', 'aria-live': 'polite' }, statusText, statusPct),
     h('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, meterFill),

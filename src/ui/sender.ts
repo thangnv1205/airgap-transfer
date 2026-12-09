@@ -176,7 +176,12 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
       renderSummary();
       startBroadcast();
       // On narrow screens the QR sits below the form: bring it into view.
-      if (!window.matchMedia('(min-width: 900px)').matches) qrPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      // Whatever the layout, make sure the QR is on screen once streaming starts.
+      const r = qrPanel.getBoundingClientRect();
+      if (r.top < 0 || r.top > window.innerHeight * 0.6) {
+        const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        qrPanel.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+      }
     } catch (e) {
       prepared = null;
       showError(`Không đọc được tệp: ${e instanceof Error ? e.message : String(e)}`);
@@ -357,12 +362,21 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     if (document.visibilityState === 'visible' && encoder) void requestWakeLock();
   }
 
+  // Rotation / resize: re-fit the QR immediately, even while paused.
+  const resizeObserver = new ResizeObserver(() => {
+    if (!encoder || !lastQrSize) return;
+    canvas.width = 0;
+    drawFrame();
+  });
+  resizeObserver.observe(stage);
+
   document.addEventListener('keydown', onKey);
   document.addEventListener('visibilitychange', onVisibility);
   stopBroadcast(); // initial idle state of the QR panel
 
   return () => {
     stopBroadcast();
+    resizeObserver.disconnect();
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVisibility);
   };
