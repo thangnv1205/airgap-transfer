@@ -115,9 +115,9 @@ export function mountSender(container: HTMLElement, onBack: () => void): () => v
     h('div', { class: 'option-row' }, h('div', null, title, h('span', { class: 'hint' }, hint)), control);
 
   const options = h(
-    'details',
-    { class: 'options section' },
-    h('summary', null, h('span', { class: 'label' }, 'Tuỳ chọn truyền')),
+    'section',
+    { class: 'section' },
+    h('span', { class: 'label' }, 'Tuỳ chọn truyền'),
     h(
       'div',
       { class: 'options-body' },

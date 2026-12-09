@@ -444,34 +444,6 @@ select {
   overflow-wrap: anywhere;
 }
 
-details.options {
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-
-details.options summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 0;
-  cursor: pointer;
-  list-style: none;
-}
-
-details.options summary::-webkit-details-marker {
-  display: none;
-}
-
-details.options summary::after {
-  content: '+';
-  font-family: var(--mono);
-  color: var(--ink-3);
-}
-
-details.options[open] summary::after {
-  content: '−';
-}
-
 .option-row {
   display: flex;
   align-items: center;
@@ -487,7 +459,13 @@ details.options[open] summary::after {
 }
 
 .options-body {
-  padding-bottom: 14px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 4px 0;
+}
+
+.option-row + .option-row {
+  border-top: 1px solid var(--line);
 }
 
 .actions {
